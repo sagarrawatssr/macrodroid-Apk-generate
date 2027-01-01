@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
     private val tickerHandler = Handler(Looper.getMainLooper())
     private val timeFormat = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
 
-    private val tickerRunnable = object : Runnable {
+private val tickerRunnable = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
             val expired = tasks.filter { it.triggerAtMillis <= now }
@@ -403,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         renderSectionLogs(target)
     }
 
-    private fun updateActionButtonsUi() {
+private fun updateActionButtonsUi() {
         if (selectedTarget.isRestricted || selectedTarget == TargetSetting.SOUND) return
 
         if (selectedAction == ActionType.ENABLE) {
@@ -493,4 +493,196 @@ class MainActivity : AppCompatActivity() {
             putExtra("TASK_ID", task.id)
             putExtra("REPEAT_DAILY", task.repeatDaily)
             if (task.volumeStreamKey.isNotEmpty()) {
-                putExtra("VOLUME_STREA
+                putExtra("VOLUME_STREAM", task.volumeStreamKey)
+                putExtra("VOLUME_PERCENT", task.volumePercent)
+            }
+        }
+
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+
+        val pendingIntent = PendingIntent.getBroadcast(this, task.id, intent, flags)
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, task.triggerAtMillis, pendingIntent)
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, task.triggerAtMillis, pendingIntent)
+            }
+        } catch (_: SecurityException) {
+            alarmManager.set(AlarmManager.RTC_WAKEUP, task.triggerAtMillis, pendingIntent)
+        }
+    }
+
+    private fun cancelTask(task: ScheduledTask) {
+        val intent = Intent(this, TaskReceiver::class.java)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+
+        val pendingIntent = PendingIntent.getBroadcast(this, task.id, intent, flags)
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(pendingIntent)
+
+        tasks.removeAll { it.id == task.id }
+        saveTasks()
+        appendSectionLog(task.target, "Canceled: ${task.logText}")
+        if (task.target == selectedTarget) renderSectionLogs(selectedTarget)
+
+        taskAdapter.notifyDataSetChanged()
+        updateEmptyState()
+        Toast.makeText(this, "Canceled ${task.target.displayName} task", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun clearAllTasks() {
+        tasks.toList().forEach { cancelTask(it) }
+    }
+
+    // ---- Per-section logs capped at 6 entries ----
+    private fun appendSectionLog(target: TargetSetting, message: String) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = KEY_LOGS_PREFIX + target.key
+        val existing = JSONArray(prefs.getString(key, "[]") ?: "[]")
+
+        val updated = JSONArray()
+        val stamped = "[${timeFormat.format(Date())}] $message"
+        updated.put(stamped)
+
+        for (i in 0 until minOf(existing.length(), MAX_LOGS_PER_SECTION - 1)) {
+            updated.put(existing.getString(i))
+        }
+        prefs.edit().putString(key, updated.toString()).apply()
+    }
+
+    private fun renderSectionLogs(target: TargetSetting) {
+        tvSectionLogsHeader.text = "RECENT LOGS — ${target.displayName.uppercase(Locale.US)} (MAX 6)"
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LOGS_PREFIX + target.key, "[]") ?: "[]"
+
+        try {
+            val array = JSONArray(raw)
+            if (array.length() == 0) {
+                tvSectionLogsBody.text = "No past logs for ${target.displayName}."
+                return
+            }
+            val sb = StringBuilder()
+            for (i in 0 until array.length()) {
+                sb.append("• ").append(array.getString(i))
+                if (i < array.length() - 1) sb.append("\n")
+            }
+            tvSectionLogsBody.text = sb.toString()
+        } catch (_: Exception) {
+            tvSectionLogsBody.text = "No past logs for ${target.displayName}."
+        }
+    }
+
+    private fun updateEmptyState() {
+        val isEmpty = tasks.isEmpty()
+        tvEmptyState.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        btnClearAll.visibility = if (isEmpty) View.GONE else View.VISIBLE
+    }
+
+    private fun saveTasks() {
+        val array = JSONArray()
+        for (task in tasks) {
+            val obj = JSONObject().apply {
+                put("id", task.id)
+                put("target", task.target.key)
+                put("action", task.action.key)
+                put("triggerAt", task.triggerAtMillis)
+                put("repeatDaily", task.repeatDaily)
+                put("volumeStream", task.volumeStreamKey)
+                put("volumePercent", task.volumePercent)
+                put("log", task.logText)
+            }
+            array.put(obj)
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TASKS, array.toString())
+            .apply()
+    }
+
+    private fun loadTasks() {
+        tasks.clear()
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_TASKS, null) ?: return
+        val now = System.currentTimeMillis()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val triggerAt = obj.getLong("triggerAt")
+                if (triggerAt > now) {
+                    tasks.add(
+                        ScheduledTask(
+                            id = obj.getInt("id"),
+                            target = TargetSetting.fromKey(obj.getString("target")),
+                            action = ActionType.fromKey(obj.getString("action")),
+                            triggerAtMillis = triggerAt,
+                            repeatDaily = obj.optBoolean("repeatDaily", false),
+                            volumeStreamKey = obj.optString("volumeStream", ""),
+                            volumePercent = obj.optInt("volumePercent", -1),
+                            logText = obj.optString("log", "Active scheduled macro")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        tasks.sortBy { it.triggerAtMillis }
+        taskAdapter.notifyDataSetChanged()
+        updateEmptyState()
+    }
+
+    private fun formatDuration(millis: Long): String {
+        val safe = maxOf(0L, millis)
+        val hours = TimeUnit.MILLISECONDS.toHours(safe)
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(safe) % 60
+        val seconds = TimeUnit.MILLISECONDS.toSeconds(safe) % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+    }
+
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+
+    inner class TaskAdapter(
+        private val items: List<ScheduledTask>,
+        private val onCancel: (ScheduledTask) -> Unit
+    ) : RecyclerView.Adapter<TaskAdapter.TaskViewHolder>() {
+
+        inner class TaskViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+            val tvTitle: TextView = view.findViewById(R.id.tvTaskTitle)
+            val tvCountdown: TextView = view.findViewById(R.id.tvTaskCountdown)
+            val tvLog: TextView = view.findViewById(R.id.tvTaskLog)
+            val btnCancel: MaterialButton = view.findViewById(R.id.btnCancelTask)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TaskViewHolder {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_task, parent, false)
+            return TaskViewHolder(view)
+        }
+
+        override fun onBindViewHolder(holder: TaskViewHolder, position: Int) {
+            val item = items[position]
+            val remaining = item.triggerAtMillis - System.currentTimeMillis()
+            val titlePrefix = if (item.action == ActionType.SET_VOLUME) {
+                "Set ${VolumeStream.fromKey(item.volumeStreamKey).displayName} Vol ${item.volumePercent}%"
+            } else {
+                "${item.action.displayName} ${item.target.displayName}"
+            }
+            holder.tvTitle.text = if (item.repeatDaily) "$titlePrefix (Daily)" else titlePrefix
+            holder.tvCountdown.text = formatDuration(remaining)
+            holder.tvLog.text = item.logText
+            holder.btnCancel.setOnClickListener { onCancel(item) }
+        }
+
+        override fun getItemCount(): Int = items.size
+    }
+}
