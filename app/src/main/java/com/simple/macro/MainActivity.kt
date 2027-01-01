@@ -1,53 +1,159 @@
 package com.simple.macro
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
 import android.view.View
-import android.widget.Button
+import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
-    enum class TargetSetting(val idName: String, val displayName: String, val isRestricted: Boolean) {
+    enum class TargetSetting(val key: String, val displayName: String, val isRestricted: Boolean) {
         INTERNET("internet", "Internet", true),
         HOTSPOT("hotspot", "Hotspot", true),
         LOCATION("location", "Location", true),
         BLUETOOTH("bluetooth", "Bluetooth", false),
-        SOUND("sound", "Sound", false)
+        SOUND("sound", "Sound", false),
+        DND("dnd", "DND", false);
+
+        companion object {
+            fun fromKey(key: String): TargetSetting =
+                entries.firstOrNull { it.key == key } ?: BLUETOOTH
+        }
     }
 
-    enum class ActionType {
-        ENABLE, DISABLE
+    enum class ActionType(val key: String, val displayName: String) {
+        ENABLE("enable", "Enable"),
+        DISABLE("disable", "Disable"),
+        SET_VOLUME("set_volume", "Set Volume");
+
+        companion object {
+            fun fromKey(key: String): ActionType =
+                entries.firstOrNull { it.key == key } ?: DISABLE
+        }
     }
 
-    // Current State
-    private var selectedTarget: TargetSetting = TargetSetting.INTERNET
-    private var selectedAction: ActionType? = null
+    enum class VolumeStream(val key: String, val displayName: String, val androidStream: Int) {
+        MEDIA("media", "Media", AudioManager.STREAM_MUSIC),
+        RING("ring", "Ring", AudioManager.STREAM_RING),
+        ALARM("alarm", "Alarm", AudioManager.STREAM_ALARM);
 
-    // Target UI Buttons
-    private lateinit var btnTargetInternet: MaterialButton
-    private lateinit var btnTargetHotspot: MaterialButton
-    private lateinit var btnTargetLocation: MaterialButton
-    private lateinit var btnTargetBluetooth: MaterialButton
-    private lateinit var btnTargetSound: MaterialButton
+        companion object {
+            fun fromKey(key: String): VolumeStream =
+                entries.firstOrNull { it.key == key } ?: MEDIA
+        }
+    }
+
+    data class ScheduledTask(
+        val id: Int,
+        val target: TargetSetting,
+        val action: ActionType,
+        val triggerAtMillis: Long,
+        val repeatDaily: Boolean,
+        val volumeStreamKey: String = "",
+        val volumePercent: Int = -1,
+        val logText: String
+    )
+
+    companion object {
+        private const val PREFS_NAME = "macro_tasks_prefs"
+        private const val KEY_TASKS = "saved_tasks_json"
+        private const val KEY_LOGS_PREFIX = "section_logs_"
+        private const val MAX_LOGS_PER_SECTION = 6
+        private const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
+    }
+
+    // Current Selection State
+    private var selectedTarget: TargetSetting = TargetSetting.BLUETOOTH
+    private var selectedAction: ActionType? = ActionType.DISABLE
+    private var selectedVolumeStream: VolumeStream = VolumeStream.MEDIA
+    private var selectedVolumePercent: Int = 50
+
+    // UI References
+    private lateinit var tvSelectedTargetBadge: TextView
     private lateinit var targetButtons: List<Pair<TargetSetting, MaterialButton>>
-
-    // Action UI Buttons (Enable / Disable)
+    private lateinit var layoutActionSection: LinearLayout
     private lateinit var btnActionEnable: MaterialButton
     private lateinit var btnActionDisable: MaterialButton
     private lateinit var tvActionRestrictionNotice: TextView
 
-    // Time Inputs & Schedule
+    // Custom Volume Panel
+    private lateinit var layoutVolumeControl: LinearLayout
+    private lateinit var btnStreamMedia: MaterialButton
+    private lateinit var btnStreamRing: MaterialButton
+    private lateinit var btnStreamAlarm: MaterialButton
+    private lateinit var seekVolume: SeekBar
+    private lateinit var tvVolumePercent: TextView
+
+    // Delay & Repeat
     private lateinit var etHours: EditText
     private lateinit var etMinutes: EditText
     private lateinit var etSeconds: EditText
-    private lateinit var btnScheduleTask: Button
+    private lateinit var cbRepeatDaily: CheckBox
+    private lateinit var btnScheduleTask: MaterialButton
+    private lateinit var btnClearAll: MaterialButton
+    private lateinit var tvEmptyState: TextView
+    private lateinit var rvTasks: RecyclerView
+
+    // Section Logs (max 6 per target)
+    private lateinit var tvSectionLogsHeader: TextView
+    private lateinit var tvSectionLogsBody: TextView
+
+    private val tasks = mutableListOf<ScheduledTask>()
+    private lateinit var taskAdapter: TaskAdapter
+    private val tickerHandler = Handler(Looper.getMainLooper())
+    private val timeFormat = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+
+    private val tickerRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val expired = tasks.filter { it.triggerAtMillis <= now }
+            if (expired.isNotEmpty()) {
+                for (t in expired) {
+                    if (t.repeatDaily) {
+                        val nextTime = t.triggerAtMillis + ONE_DAY_MS
+                        val nextTask = t.copy(triggerAtMillis = nextTime)
+                        tasks[tasks.indexOf(t)] = nextTask
+                        scheduleSystemAlarm(nextTask)
+                        appendSectionLog(t.target, "Executed & repeated (+24h): ${t.logText}")
+                    } else {
+                        tasks.remove(t)
+                        appendSectionLog(t.target, "Triggered: ${t.logText}")
+                    }
+                }
+                saveTasks()
+                renderSectionLogs(selectedTarget)
+            }
+            taskAdapter.notifyDataSetChanged()
+            updateEmptyState()
+            tickerHandler.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,45 +162,69 @@ class MainActivity : AppCompatActivity() {
         initViews()
         setupTargetListeners()
         setupActionListeners()
+        setupVolumeControls()
+        setupPresetButtons()
+        setupQuickTemplates()
+        setupRecyclerView()
 
-        // Apply default selection and highlight on initial load
-        selectTarget(TargetSetting.INTERNET)
+        loadTasks()
+        selectTarget(TargetSetting.BLUETOOTH)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        tickerHandler.post(tickerRunnable)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        tickerHandler.removeCallbacks(tickerRunnable)
     }
 
     private fun initViews() {
-        btnTargetInternet = findViewById(R.id.btnTargetInternet)
-        btnTargetHotspot = findViewById(R.id.btnTargetHotspot)
-        btnTargetLocation = findViewById(R.id.btnTargetLocation)
-        btnTargetBluetooth = findViewById(R.id.btnTargetBluetooth)
-        btnTargetSound = findViewById(R.id.btnTargetSound)
+        tvSelectedTargetBadge = findViewById(R.id.tvSelectedTargetBadge)
 
         targetButtons = listOf(
-            TargetSetting.INTERNET to btnTargetInternet,
-            TargetSetting.HOTSPOT to btnTargetHotspot,
-            TargetSetting.LOCATION to btnTargetLocation,
-            TargetSetting.BLUETOOTH to btnTargetBluetooth,
-            TargetSetting.SOUND to btnTargetSound
+            TargetSetting.INTERNET to findViewById(R.id.btnTargetInternet),
+            TargetSetting.HOTSPOT to findViewById(R.id.btnTargetHotspot),
+            TargetSetting.LOCATION to findViewById(R.id.btnTargetLocation),
+            TargetSetting.BLUETOOTH to findViewById(R.id.btnTargetBluetooth),
+            TargetSetting.SOUND to findViewById(R.id.btnTargetSound),
+            TargetSetting.DND to findViewById(R.id.btnTargetDnd)
         )
 
+        layoutActionSection = findViewById(R.id.layoutActionSection)
         btnActionEnable = findViewById(R.id.btnActionEnable)
         btnActionDisable = findViewById(R.id.btnActionDisable)
         tvActionRestrictionNotice = findViewById(R.id.tvActionRestrictionNotice)
 
+        layoutVolumeControl = findViewById(R.id.layoutVolumeControl)
+        btnStreamMedia = findViewById(R.id.btnStreamMedia)
+        btnStreamRing = findViewById(R.id.btnStreamRing)
+        btnStreamAlarm = findViewById(R.id.btnStreamAlarm)
+        seekVolume = findViewById(R.id.seekVolume)
+        tvVolumePercent = findViewById(R.id.tvVolumePercent)
+
         etHours = findViewById(R.id.etHours)
         etMinutes = findViewById(R.id.etMinutes)
         etSeconds = findViewById(R.id.etSeconds)
-        btnScheduleTask = findViewById(R.id.btnScheduleTask)
+        cbRepeatDaily = findViewById(R.id.cbRepeatDaily)
 
-        btnScheduleTask.setOnClickListener {
-            scheduleMacro()
-        }
+        btnScheduleTask = findViewById(R.id.btnScheduleTask)
+        btnClearAll = findViewById(R.id.btnClearAll)
+        tvEmptyState = findViewById(R.id.tvEmptyState)
+        rvTasks = findViewById(R.id.rvTasks)
+
+        tvSectionLogsHeader = findViewById(R.id.tvSectionLogsHeader)
+        tvSectionLogsBody = findViewById(R.id.tvSectionLogsBody)
+
+        btnScheduleTask.setOnClickListener { scheduleMacro() }
+        btnClearAll.setOnClickListener { clearAllTasks() }
     }
 
     private fun setupTargetListeners() {
         for ((target, button) in targetButtons) {
-            button.setOnClickListener {
-                selectTarget(target)
-            }
+            button.setOnClickListener { selectTarget(target) }
         }
     }
 
@@ -105,7 +235,6 @@ class MainActivity : AppCompatActivity() {
                 updateActionButtonsUi()
             }
         }
-
         btnActionDisable.setOnClickListener {
             if (!selectedTarget.isRestricted) {
                 selectedAction = ActionType.DISABLE
@@ -114,82 +243,189 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Requirement 2: Highlights the currently selected target and removes highlight from others.
-     * Requirement 1: Blocks Enable/Disable if target is Internet, Hotspot, or Location.
-     */
-    private fun selectTarget(target: TargetSetting) {
-        selectedTarget = target
-
-        // 1. Highlight the selected target button
-        for ((setting, button) in targetButtons) {
-            val isCurrent = setting == selectedTarget
-            if (isCurrent) {
-                // Active Highlight State (Bright accent outline + elevated fill)
-                button.strokeWidth = dpToPx(2)
-                button.strokeColor = ColorStateList.valueOf(Color.parseColor("#3B82F6")) // Accent Blue
-                button.setBackgroundColor(Color.parseColor("#1D283A"))                   // Highlight Dark Slate
-                button.setTextColor(Color.WHITE)
-            } else {
-                // Inactive State
-                button.strokeWidth = dpToPx(1)
-                button.strokeColor = ColorStateList.valueOf(Color.parseColor("#334155")) // Muted Slate
-                button.setBackgroundColor(Color.parseColor("#0F172A"))                   // Base Dark
-                button.setTextColor(Color.parseColor("#94A3B8"))                         // Muted Text
+    private fun setupVolumeControls() {
+        val streamButtons = listOf(
+            VolumeStream.MEDIA to btnStreamMedia,
+            VolumeStream.RING to btnStreamRing,
+            VolumeStream.ALARM to btnStreamAlarm
+        )
+        for ((stream, btn) in streamButtons) {
+            btn.setOnClickListener {
+                selectedVolumeStream = stream
+                updateVolumeStreamButtons()
             }
         }
 
-        // 2. Enforce Enable/Disable restriction for Hotspot, Internet, and Location
+        seekVolume.progress = selectedVolumePercent
+        tvVolumePercent.text = "$selectedVolumePercent%"
+        seekVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedVolumePercent = progress
+                tvVolumePercent.text = "$progress%"
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        updateVolumeStreamButtons()
+    }
+
+    private fun updateVolumeStreamButtons() {
+        val streamButtons = listOf(
+            VolumeStream.MEDIA to btnStreamMedia,
+            VolumeStream.RING to btnStreamRing,
+            VolumeStream.ALARM to btnStreamAlarm
+        )
+        for ((stream, btn) in streamButtons) {
+            val active = stream == selectedVolumeStream
+            btn.strokeWidth = dpToPx(if (active) 2 else 1)
+            btn.strokeColor = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#3B82F6" else "#334155")
+            )
+            btn.setBackgroundColor(Color.parseColor(if (active) "#1D283A" else "#0F172A"))
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
+        }
+    }
+
+    private fun setupPresetButtons() {
+        findViewById<MaterialButton>(R.id.btnPreset1m).setOnClickListener { setDelayInputs(0, 1, 0) }
+        findViewById<MaterialButton>(R.id.btnPreset5m).setOnClickListener { setDelayInputs(0, 5, 0) }
+        findViewById<MaterialButton>(R.id.btnPreset15m).setOnClickListener { setDelayInputs(0, 15, 0) }
+        findViewById<MaterialButton>(R.id.btnPreset30m).setOnClickListener { setDelayInputs(0, 30, 0) }
+        findViewById<MaterialButton>(R.id.btnPreset1h).setOnClickListener { setDelayInputs(1, 0, 0) }
+    }
+
+    private fun setupQuickTemplates() {
+        findViewById<MaterialButton>(R.id.btnTplSleepMute).setOnClickListener {
+            selectTarget(TargetSetting.SOUND)
+            selectedVolumeStream = VolumeStream.RING
+            selectedVolumePercent = 0
+            seekVolume.progress = 0
+            updateVolumeStreamButtons()
+            setDelayInputs(0, 1, 0)
+            cbRepeatDaily.isChecked = true
+            Toast.makeText(this, "Template loaded: Sleep Mute (Ring 0%)", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnTplMorningMedia).setOnClickListener {
+            selectTarget(TargetSetting.SOUND)
+            selectedVolumeStream = VolumeStream.MEDIA
+            selectedVolumePercent = 70
+            seekVolume.progress = 70
+            updateVolumeStreamButtons()
+            setDelayInputs(0, 1, 0)
+            cbRepeatDaily.isChecked = false
+            Toast.makeText(this, "Template loaded: Morning Media (70%)", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnTplBtSaver).setOnClickListener {
+            selectTarget(TargetSetting.BLUETOOTH)
+            selectedAction = ActionType.DISABLE
+            updateActionButtonsUi()
+            setDelayInputs(0, 30, 0)
+            cbRepeatDaily.isChecked = false
+            Toast.makeText(this, "Template loaded: BT Off in 30m", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setDelayInputs(hours: Int, minutes: Int, seconds: Int) {
+        etHours.setText(if (hours > 0) hours.toString() else "")
+        etMinutes.setText(if (minutes > 0) minutes.toString() else "")
+        etSeconds.setText(if (seconds > 0) seconds.toString() else "")
+    }
+
+    private fun setupRecyclerView() {
+        taskAdapter = TaskAdapter(tasks) { task -> cancelTask(task) }
+        rvTasks.layoutManager = LinearLayoutManager(this)
+        rvTasks.adapter = taskAdapter
+    }
+
+    private fun selectTarget(target: TargetSetting) {
+        selectedTarget = target
+        tvSelectedTargetBadge.text = if (target.isRestricted) {
+            "Selected: ${target.displayName} (Locked)"
+        } else {
+            "Selected: ${target.displayName}"
+        }
+
+        for ((setting, button) in targetButtons) {
+            val isCurrent = setting == selectedTarget
+            if (isCurrent) {
+                button.strokeWidth = dpToPx(2)
+                button.strokeColor = ColorStateList.valueOf(
+                    Color.parseColor(if (setting.isRestricted) "#F59E0B" else "#3B82F6")
+                )
+                button.setBackgroundColor(
+                    Color.parseColor(if (setting.isRestricted) "#2A1F0B" else "#1D283A")
+                )
+                button.setTextColor(Color.WHITE)
+            } else {
+                button.strokeWidth = dpToPx(1)
+                button.strokeColor = ColorStateList.valueOf(Color.parseColor("#334155"))
+                button.setBackgroundColor(Color.parseColor("#0F172A"))
+                button.setTextColor(Color.parseColor("#94A3B8"))
+            }
+        }
+
+        val isSound = target == TargetSetting.SOUND
+        layoutVolumeControl.visibility = if (isSound) View.VISIBLE else View.GONE
+        layoutActionSection.visibility = if (isSound) View.GONE else View.VISIBLE
+
         if (target.isRestricted) {
             selectedAction = null
             btnActionEnable.isEnabled = false
             btnActionDisable.isEnabled = false
-
             btnActionEnable.alpha = 0.35f
             btnActionDisable.alpha = 0.35f
+            btnScheduleTask.isEnabled = false
+            btnScheduleTask.alpha = 0.5f
 
             tvActionRestrictionNotice.visibility = View.VISIBLE
-            tvActionRestrictionNotice.text = "${target.displayName} cannot be enabled or disabled."
+            tvActionRestrictionNotice.text =
+                "${target.displayName} cannot be enabled or disabled automatically on this Android version."
         } else {
             btnActionEnable.isEnabled = true
             btnActionDisable.isEnabled = true
-
             btnActionEnable.alpha = 1.0f
             btnActionDisable.alpha = 1.0f
-
+            btnScheduleTask.isEnabled = true
+            btnScheduleTask.alpha = 1.0f
             tvActionRestrictionNotice.visibility = View.GONE
-            if (selectedAction == null) {
-                selectedAction = ActionType.ENABLE
+
+            if (isSound) {
+                selectedAction = ActionType.SET_VOLUME
+            } else if (selectedAction == null || selectedAction == ActionType.SET_VOLUME) {
+                selectedAction = ActionType.DISABLE
             }
         }
 
         updateActionButtonsUi()
+        renderSectionLogs(target)
     }
 
     private fun updateActionButtonsUi() {
-        if (selectedTarget.isRestricted) {
-            btnActionEnable.strokeWidth = 0
-            btnActionDisable.strokeWidth = 0
-            btnActionEnable.setBackgroundColor(Color.parseColor("#1E293B"))
-            btnActionDisable.setBackgroundColor(Color.parseColor("#1E293B"))
-            return
-        }
+        if (selectedTarget.isRestricted || selectedTarget == TargetSetting.SOUND) return
 
-        // Action highlight for unrestricted targets
         if (selectedAction == ActionType.ENABLE) {
             btnActionEnable.strokeWidth = dpToPx(2)
             btnActionEnable.strokeColor = ColorStateList.valueOf(Color.parseColor("#10B981"))
             btnActionEnable.setBackgroundColor(Color.parseColor("#064E3B"))
+            btnActionEnable.setTextColor(Color.WHITE)
 
-            btnActionDisable.strokeWidth = 0
+            btnActionDisable.strokeWidth = dpToPx(1)
+            btnActionDisable.strokeColor = ColorStateList.valueOf(Color.parseColor("#334155"))
             btnActionDisable.setBackgroundColor(Color.parseColor("#1E293B"))
-        } else if (selectedAction == ActionType.DISABLE) {
+            btnActionDisable.setTextColor(Color.parseColor("#94A3B8"))
+        } else {
             btnActionDisable.strokeWidth = dpToPx(2)
             btnActionDisable.strokeColor = ColorStateList.valueOf(Color.parseColor("#EF4444"))
             btnActionDisable.setBackgroundColor(Color.parseColor("#7F1D1D"))
+            btnActionDisable.setTextColor(Color.WHITE)
 
-            btnActionEnable.strokeWidth = 0
+            btnActionEnable.strokeWidth = dpToPx(1)
+            btnActionEnable.strokeColor = ColorStateList.valueOf(Color.parseColor("#334155"))
             btnActionEnable.setBackgroundColor(Color.parseColor("#1E293B"))
+            btnActionEnable.setTextColor(Color.parseColor("#94A3B8"))
         }
     }
 
@@ -203,15 +439,58 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val action = selectedAction ?: return
-        Toast.makeText(
-            this,
-            "Macro scheduled: ${selectedTarget.displayName} -> $action",
-            Toast.LENGTH_SHORT
-        ).show()
+        val action = if (selectedTarget == TargetSetting.SOUND) ActionType.SET_VOLUME
+        else (selectedAction ?: return)
+
+        val hours = etHours.text.toString().toLongOrNull() ?: 0L
+        val minutes = etMinutes.text.toString().toLongOrNull() ?: 0L
+        val seconds = etSeconds.text.toString().toLongOrNull() ?: 0L
+        val delayMillis = ((hours * 3600L) + (minutes * 60L) + seconds) * 1000L
+
+        if (delayMillis <= 0L) {
+            Toast.makeText(this, "Enter a delay greater than 0 seconds.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val triggerAt = System.currentTimeMillis() + delayMillis
+        val taskId = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+        val repeatDaily = cbRepeatDaily.isChecked
+        val formattedDelay = formatDuration(delayMillis)
+
+        val description = if (action == ActionType.SET_VOLUME) {
+            "${selectedVolumeStream.displayName} Vol → $selectedVolumePercent% (in $formattedDelay${if (repeatDaily) ", daily" else ""})"
+        } else {
+            "${action.displayName} ${selectedTarget.displayName} (in $formattedDelay${if (repeatDaily) ", daily" else ""})"
+        }
+
+        val task = ScheduledTask(
+            id = taskId,
+            target = selectedTarget,
+            action = action,
+            triggerAtMillis = triggerAt,
+            repeatDaily = repeatDaily,
+            volumeStreamKey = if (action == ActionType.SET_VOLUME) selectedVolumeStream.key else "",
+            volumePercent = if (action == ActionType.SET_VOLUME) selectedVolumePercent else -1,
+            logText = description
+        )
+
+        scheduleSystemAlarm(task)
+        tasks.add(0, task)
+        saveTasks()
+        appendSectionLog(selectedTarget, "Scheduled: $description")
+        renderSectionLogs(selectedTarget)
+
+        taskAdapter.notifyDataSetChanged()
+        updateEmptyState()
+
+        Toast.makeText(this, "Scheduled: $description", Toast.LENGTH_SHORT).show()
     }
 
-    private fun dpToPx(dp: Int): Int {
-        return (dp * resources.displayMetrics.density).toInt()
-    }
-}
+    private fun scheduleSystemAlarm(task: ScheduledTask) {
+        val intent = Intent(this, TaskReceiver::class.java).apply {
+            putExtra("TARGET_SETTING", task.target.key)
+            putExtra("ACTION_TYPE", task.action.key)
+            putExtra("TASK_ID", task.id)
+            putExtra("REPEAT_DAILY", task.repeatDaily)
+            if (task.volumeStreamKey.isNotEmpty()) {
+                putExtra("VOLUME_STREA
