@@ -4,9 +4,9 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="10dp"
-    app:cardBackgroundColor="#1E293B"
-    app:cardCornerRadius="12dp"
-    app:strokeColor="#334155"
+    app:cardBackgroundColor="#131B2A"
+    app:cardCornerRadius="14dp"
+    app:strokeColor="#273449"
     app:strokeWidth="1dp">
 
     <LinearLayout
@@ -18,51 +18,57 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
 
             <TextView
                 android:id="@+id/tvTaskTitle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Bluetooth → ENABLE"
-                android:textColor="#F8FAFC"
+                android:text="Disable Bluetooth"
+                android:textColor="#FFFFFF"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/tvCountdown"
+                android:id="@+id/tvTaskCountdown"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:background="#0F172A"
-                android:paddingHorizontal="10dp"
+                android:background="#1D283A"
+                android:paddingHorizontal="8dp"
                 android:paddingVertical="4dp"
-                android:text="00:05:30"
-                android:textColor="#38BDF8"
-                android:textSize="13sp"
+                android:text="00:05:00"
+                android:textColor="#60A5FA"
+                android:textSize="12sp"
                 android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="8dp">
+
+            <TextView
+                android:id="@+id/tvTaskLog"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Scheduled for 00:05:00 delay"
+                android:textColor="#94A3B8"
+                android:textSize="12sp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnCancelTask"
                 style="@style/Widget.MaterialComponents.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
+                android:layout_height="36dp"
                 android:text="Cancel"
-                android:textColor="#EF4444"
+                android:textColor="#F87171"
                 android:textSize="12sp" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/tvTaskLog"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Status: Pending"
-            android:textColor="#94A3B8"
-            android:textSize="12sp" />
 
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
