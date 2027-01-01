@@ -1,5 +1,11 @@
 package com.simple.macro
 
+import android.app.NotificationManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+
+
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
