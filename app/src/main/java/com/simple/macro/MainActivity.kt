@@ -415,7 +415,8 @@ class MainActivity : AppCompatActivity() {
         val whenText = timeFormat.format(Date(triggerAt))
 
         val description = when (selectedAction) {
-            ActionType.SET_VOLUME -> "${selectedVolumeStream.displayName} Vol → $selectedVolumePercent\% ($whenText)"
+            ActionType.SET_VOLUME -> "${selectedVolumeStream.displayName} Vol → $selectedVolumePercent% ($whenText)"
+
             ActionType.TRIGGER -> "Run ${selectedTarget.displayName} ($whenText)"
             else -> "${selectedAction.displayName} ${selectedTarget.displayName} ($whenText)"
         } + if (repeatDaily) " • Daily" else ""
