@@ -1,5 +1,15 @@
 package com.simple.macro
 
+import android.accessibilityservice.AccessibilityService
+import android.app.NotificationManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.net.wifi.WifiManager
+import android.provider.Settings
+import android.view.accessibility.AccessibilityEvent
+
+
 import android.app.AlarmManager
 import android.app.DatePickerDialog
 import android.app.PendingIntent
